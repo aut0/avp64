@@ -140,6 +140,8 @@ public:
         u32 int_pending_mask(size_t cpu);
         u32 spi_pending_mask(size_t cpu);
         u16 ppi_enabled_mask(size_t cpu);
+        u16 sgi_enabled_mask(size_t cpu);
+        bool is_ns_blocked(size_t irq, cpu_mask_t mask) const;
 
         u32 read_ctlr();
         void write_ctlr(u32 value);
@@ -179,14 +181,29 @@ public:
         void write_icactiver_ppi(u32 value);
         void write_icactiver_spi(u32 value, size_t idx);
 
-        u32 read_itargets_ppi(size_t idx);
-        void write_itargets_spi(u8 value, size_t idx);
+        u8 read_ipriority(size_t cpu, size_t irq, u8 prio);
+        void write_ipriority(size_t cpu, size_t irq, u8& dst, u8 val);
+        u8 read_ipriority_sgi(size_t idx);
+        void write_ipriority_sgi(u8 val, size_t idx);
+        u8 read_ipriority_ppi(size_t idx);
+        void write_ipriority_ppi(u8 val, size_t idx);
+        u8 read_ipriority_spi(size_t idx);
+        void write_ipriority_spi(u8 val, size_t idx);
 
+        u32 read_itargets_ppi(size_t idx);
+        u8 read_itargets_spi(size_t idx);
+        void write_itargets_spi(u8 val, size_t idx);
+
+        u32 read_icfgr_sgi();
+        u32 read_icfgr_ppi();
         void write_icfgr(u32 value);
+        u32 read_icfgr_spi(size_t idx);
         void write_icfgr_spi(u32 value, size_t idx);
 
         void write_sgir(u32 value);
+        u8 read_spendsgir(size_t idx);
         void write_spendsgir(u8 value, size_t idx);
+        u8 read_cpendsgir(size_t idx);
         void write_cpendsgir(u8 value, size_t idx);
 
     public:

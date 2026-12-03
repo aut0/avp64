@@ -57,13 +57,21 @@ gic400::list_entry::list_entry():
     // nothing to do
 }
 
+bool gic400::distif::is_ns_blocked(size_t irq, cpu_mask_t mask) const {
+    return m_parent->secure && !in_secure_transaction() &&
+           m_parent->get_irq_group(irq, mask) == GRP0;
+}
+
 u32 gic400::distif::int_pending_mask(size_t cpu) {
     u32 value = 0;
 
     u8 mask = bit(cpu);
-    for (size_t irq = 0; irq < NPRV; irq++)
+    for (size_t irq = 0; irq < NPRV; irq++) {
+        if (is_ns_blocked(irq, mask))
+            continue;
         if (m_parent->test_pending(irq, mask))
             value |= bit(irq);
+    }
     return value;
 }
 
@@ -71,19 +79,36 @@ u32 gic400::distif::spi_pending_mask(size_t cpu) {
     u32 value = 0;
 
     size_t offset = NPRV + cpu * 32;
-    for (size_t irq = 0; irq < 32; irq++)
+    for (size_t irq = 0; irq < 32; irq++) {
+        if (is_ns_blocked(offset + irq, gic400::ALL_CPU))
+            continue;
         if (m_parent->test_pending(offset + irq, gic400::ALL_CPU))
             value |= bit(irq);
+    }
     return value;
 }
 
 u16 gic400::distif::ppi_enabled_mask(size_t cpu) {
     u16 value = 0;
 
-    size_t mask = bit(cpu);
-    for (size_t irq = 0; irq < NPPI; irq++)
+    cpu_mask_t mask = bit(cpu);
+    for (size_t irq = 0; irq < NPPI; irq++) {
+        if (is_ns_blocked(irq + NSGI, mask))
+            continue;
         if (m_parent->is_irq_enabled(irq + NSGI, mask))
             value |= bit(irq);
+    }
+    return value;
+}
+
+u16 gic400::distif::sgi_enabled_mask(size_t cpu) {
+    u16 value = 0;
+
+    cpu_mask_t mask = bit(cpu);
+    for (size_t irq = 0; irq < NSGI; irq++) {
+        if (!is_ns_blocked(irq, mask))
+            value |= bit(irq);
+    }
     return value;
 }
 
@@ -156,18 +181,19 @@ void gic400::distif::write_igroupr(u32 val, size_t idx) {
 u32 gic400::distif::read_isenabler_ppi() {
     size_t cpu = get_cpu(*this, "iser");
 
-    u32 mask = ppi_enabled_mask(cpu);
-    return (mask << 16) | 0xffff; // SGIs are always enabled
+    u32 ppi = ppi_enabled_mask(cpu);
+    u32 sgi = sgi_enabled_mask(cpu);
+    return (ppi << 16) | sgi; // SGIs are always enabled (Group 0 RAZ to NS)
 }
 
 void gic400::distif::write_isenabler_ppi(u32 val) {
     size_t cpu = get_cpu(*this, "iser");
 
     size_t irq = NSGI;
-    size_t mask = bit(cpu);
+    cpu_mask_t mask = bit(cpu);
 
     for (; irq < NPRV; irq++) {
-        if (val & (1 << irq)) {
+        if ((val & (1 << irq)) && !is_ns_blocked(irq, mask)) {
             m_parent->enable_irq(irq, mask);
             if (m_parent->get_irq_level(irq, mask) &&
                 m_parent->get_irq_trigger(irq) == gic400::LEVEL) {
@@ -184,6 +210,8 @@ u32 gic400::distif::read_isenabler_spi(size_t idx) {
 
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
+        if (is_ns_blocked(irq + i, gic400::ALL_CPU))
+            continue;
         if (m_parent->is_irq_enabled(irq + i, gic400::ALL_CPU))
             value |= bit(i);
     }
@@ -194,7 +222,7 @@ u32 gic400::distif::read_isenabler_spi(size_t idx) {
 void gic400::distif::write_isenabler_spi(u32 val, size_t idx) {
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
-        if (val & bit(i)) {
+        if ((val & bit(i)) && !is_ns_blocked(irq + i, gic400::ALL_CPU)) {
             m_parent->enable_irq(irq + i, gic400::ALL_CPU);
             if (m_parent->get_irq_level(irq + i, gic400::ALL_CPU) &&
                 (m_parent->get_irq_trigger(irq + i) == gic400::LEVEL)) {
@@ -209,18 +237,19 @@ void gic400::distif::write_isenabler_spi(u32 val, size_t idx) {
 u32 gic400::distif::read_icenabler_ppi() {
     size_t cpu = get_cpu(*this, "icer");
 
-    u32 mask = ppi_enabled_mask(cpu);
-    return (mask << 16) | 0xffff; // SGIs are always enabled
+    u32 ppi = ppi_enabled_mask(cpu);
+    u32 sgi = sgi_enabled_mask(cpu);
+    return (ppi << 16) | sgi; // SGIs are always enabled (Group 0 RAZ to NS)
 }
 
 void gic400::distif::write_icenabler_ppi(u32 val) {
     size_t cpu = get_cpu(*this, "icer");
 
     size_t irq = NSGI;
-    size_t mask = bit(cpu);
+    cpu_mask_t mask = bit(cpu);
 
     for (; irq < NPRV; irq++) {
-        if (val & (1 << irq))
+        if ((val & (1 << irq)) && !is_ns_blocked(irq, mask))
             m_parent->disable_irq(irq, mask);
     }
 
@@ -232,6 +261,8 @@ u32 gic400::distif::read_icenabler_spi(size_t idx) {
 
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
+        if (is_ns_blocked(irq + i, gic400::ALL_CPU))
+            continue;
         if (m_parent->is_irq_enabled(irq + i, gic400::ALL_CPU))
             value |= bit(i);
     }
@@ -242,7 +273,7 @@ u32 gic400::distif::read_icenabler_spi(size_t idx) {
 void gic400::distif::write_icenabler_spi(u32 val, size_t idx) {
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
-        if (val & bit(i))
+        if ((val & bit(i)) && !is_ns_blocked(irq + i, gic400::ALL_CPU))
             m_parent->disable_irq(irq + i, gic400::ALL_CPU);
     }
 
@@ -259,10 +290,10 @@ void gic400::distif::write_ispendr_ppi(u32 value) {
     size_t cpu = get_cpu(*this, "ispr");
 
     size_t irq = NSGI;
-    size_t mask = bit(cpu);
+    cpu_mask_t mask = bit(cpu);
 
     for (; irq < NPRV; irq++) {
-        if (value & (1 << irq))
+        if ((value & (1 << irq)) && !is_ns_blocked(irq, mask))
             m_parent->set_irq_pending(irq, true, mask);
     }
 
@@ -276,7 +307,7 @@ u32 gic400::distif::read_sspr(size_t idx) {
 void gic400::distif::write_sspr(u32 value, size_t idx) {
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
-        if (value & bit(i))
+        if ((value & bit(i)) && !is_ns_blocked(irq + i, gic400::ALL_CPU))
             m_parent->set_irq_pending(irq + i, true, gic400::ALL_CPU);
     }
 
@@ -296,7 +327,7 @@ void gic400::distif::write_icpendr_ppi(u32 value) {
     u8 mask = bit(cpu);
 
     for (; irq < NPRV; irq++) {
-        if (value & bit(irq))
+        if ((value & bit(irq)) && !is_ns_blocked(irq, mask))
             m_parent->set_irq_pending(irq, false, mask);
     }
 
@@ -310,7 +341,7 @@ u32 gic400::distif::read_icpendr_spi(size_t idx) {
 void gic400::distif::write_icpendr_spi(u32 val, size_t idx) {
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
-        if (val & bit(i))
+        if ((val & bit(i)) && !is_ns_blocked(irq + i, gic400::ALL_CPU))
             m_parent->set_irq_pending(irq + i, false, gic400::ALL_CPU);
     }
 
@@ -324,6 +355,8 @@ u32 gic400::distif::read_isactiver_ppi() {
 
     u8 mask = 1 << cpu;
     for (size_t l = 0; l < NPRV; l++) {
+        if (is_ns_blocked(l, mask))
+            continue;
         if (m_parent->is_irq_active(l, mask))
             value |= bit(l);
     }
@@ -336,6 +369,8 @@ u32 gic400::distif::read_isactiver_spi(size_t idx) {
 
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
+        if (is_ns_blocked(irq + i, gic400::ALL_CPU))
+            continue;
         if (m_parent->is_irq_active(irq + i, gic400::ALL_CPU))
             value |= bit(i);
     }
@@ -348,7 +383,7 @@ void gic400::distif::write_icactiver_ppi(u32 val) {
 
     u8 mask = bit(cpu);
     for (size_t irq = 0; irq < 32; irq++) {
-        if (val & bit(irq))
+        if ((val & bit(irq)) && !is_ns_blocked(irq, mask))
             m_parent->set_irq_active(irq, false, mask);
     }
 }
@@ -356,27 +391,125 @@ void gic400::distif::write_icactiver_ppi(u32 val) {
 void gic400::distif::write_icactiver_spi(u32 val, size_t idx) {
     size_t irq = NPRV + idx * 32;
     for (size_t i = 0; i < 32; i++) {
-        if (val & bit(i))
+        if ((val & bit(i)) && !is_ns_blocked(irq + i, gic400::ALL_CPU))
             m_parent->set_irq_active(irq + i, false, gic400::ALL_CPU);
     }
 }
 
-u32 gic400::distif::read_itargets_ppi(size_t idx) {
-    // local cpu is always target for its own SGIs and PPIs
-    return 0x01010101 << get_cpu(*this, "intt");
+u8 gic400::distif::read_ipriority(size_t cpu, size_t irq, u8 prio) {
+    cpu_mask_t mask = m_parent->get_cpu_mask(cpu, irq);
+    if (is_ns_blocked(irq, mask))
+        return 0;
+
+    if (m_parent->secure && !in_secure_transaction())
+        return static_cast<u8>((prio << 1) & 0xff);
+
+    return prio;
 }
 
-void gic400::distif::write_itargets_spi(u8 value, size_t idx) {
-    itargets_spi[idx] = value;
+void gic400::distif::write_ipriority(size_t cpu, size_t irq, u8& dst, u8 val) {
+    cpu_mask_t mask = m_parent->get_cpu_mask(cpu, irq);
+    if (is_ns_blocked(irq, mask))
+        return;
+
+    if (m_parent->secure && !in_secure_transaction())
+        val = static_cast<u8>(0x80 | (val >> 1));
+
+    dst = val;
     m_parent->update();
+}
+
+u8 gic400::distif::read_ipriority_sgi(size_t idx) {
+    size_t cpu = get_cpu(*this, "ipriority_sgi");
+    return read_ipriority(cpu, idx, ipriority_sgi.bank(cpu, idx));
+}
+
+void gic400::distif::write_ipriority_sgi(u8 val, size_t idx) {
+    size_t cpu = get_cpu(*this, "ipriority_sgi");
+    write_ipriority(cpu, idx, ipriority_sgi.bank(cpu, idx), val);
+}
+
+u8 gic400::distif::read_ipriority_ppi(size_t idx) {
+    size_t cpu = get_cpu(*this, "ipriority_ppi");
+    return read_ipriority(cpu, NSGI + idx, ipriority_ppi.bank(cpu, idx));
+}
+
+void gic400::distif::write_ipriority_ppi(u8 val, size_t idx) {
+    size_t cpu = get_cpu(*this, "ipriority_ppi");
+    write_ipriority(cpu, NSGI + idx, ipriority_ppi.bank(cpu, idx), val);
+}
+
+u8 gic400::distif::read_ipriority_spi(size_t idx) {
+    size_t cpu = get_cpu(*this, "ipriority_spi");
+    return read_ipriority(cpu, NPRV + idx, ipriority_spi[idx]);
+}
+
+void gic400::distif::write_ipriority_spi(u8 val, size_t idx) {
+    size_t cpu = get_cpu(*this, "ipriority_spi");
+    write_ipriority(cpu, NPRV + idx, ipriority_spi[idx], val);
+}
+
+u32 gic400::distif::read_itargets_ppi(size_t idx) {
+    // local cpu is always target for its own SGIs and PPIs
+    size_t cpu = get_cpu(*this, "intt");
+    cpu_mask_t mask = bit(cpu);
+    u32 value = 0;
+    for (size_t i = 0; i < 4; i++) {
+        if (!is_ns_blocked(idx * 4 + i, mask))
+            value |= static_cast<u32>(mask) << (i * 8);
+    }
+    return value;
+}
+
+u8 gic400::distif::read_itargets_spi(size_t idx) {
+    if (is_ns_blocked(NPRV + idx, gic400::ALL_CPU))
+        return 0;
+
+    return itargets_spi[idx];
+}
+
+void gic400::distif::write_itargets_spi(u8 val, size_t idx) {
+    if (is_ns_blocked(NPRV + idx, gic400::ALL_CPU))
+        return;
+
+    itargets_spi[idx] = val;
+    m_parent->update();
+}
+
+u32 gic400::distif::read_icfgr_sgi() {
+    size_t cpu = get_cpu(*this, "icfgr_sgi");
+    cpu_mask_t mask = bit(cpu);
+    u32 value = 0;
+    for (size_t i = 0; i < NSGI; i++) {
+        if (!is_ns_blocked(i, mask))
+            value |= icfgr_sgi & (0x3u << (i * 2));
+    }
+    return value;
+}
+
+u32 gic400::distif::read_icfgr_ppi() {
+    size_t cpu = get_cpu(*this, "icfgr_ppi");
+    cpu_mask_t mask = bit(cpu);
+    u32 value = 0;
+    for (size_t i = 0; i < NPPI; i++) {
+        if (!is_ns_blocked(NSGI + i, mask))
+            value |= icfgr_ppi & (0x3u << (i * 2));
+    }
+    return value;
 }
 
 void gic400::distif::write_icfgr(u32 value) {
-    icfgr_ppi = value & 0xaaaaaaaa; // odd bits are reserved, zero them out
+    size_t cpu = get_cpu(*this, "icfgr_ppi");
+    cpu_mask_t mask = bit(cpu);
+    u32 updated = icfgr_ppi;
 
     size_t irq = NSGI;
     for (size_t i = 0; i < NPPI; i++) {
-        if (value & (2 << (i * 2))) {
+        if (is_ns_blocked(irq + i, mask))
+            continue;
+        u32 fmask = 0x3u << (i * 2);
+        updated = (updated & ~fmask) | ((value & 0xaaaaaaaa) & fmask);
+        if (value & (2u << (i * 2))) {
             m_parent->set_irq_trigger(irq + i, gic400::EDGE);
             log_debug("irq %zu configured to be edge sensitive", irq + i);
         } else {
@@ -385,15 +518,30 @@ void gic400::distif::write_icfgr(u32 value) {
         }
     }
 
+    icfgr_ppi = updated;
     m_parent->update();
 }
 
+u32 gic400::distif::read_icfgr_spi(size_t idx) {
+    size_t irq = NPRV + idx * 16;
+    u32 value = 0;
+    for (size_t i = 0; i < 16; i++) {
+        if (!is_ns_blocked(irq + i, gic400::ALL_CPU))
+            value |= icfgr_spi[idx] & (0x3u << (i * 2));
+    }
+    return value;
+}
+
 void gic400::distif::write_icfgr_spi(u32 value, size_t idx) {
-    icfgr_spi[idx] = value & 0xaaaaaaaa; // odd bits are reserved
+    u32 updated = icfgr_spi[idx];
 
     size_t irq = NPRV + idx * 16;
     for (size_t i = 0; i < 16; i++) {
-        if (value & (2 << (i * 2))) {
+        if (is_ns_blocked(irq + i, gic400::ALL_CPU))
+            continue;
+        u32 fmask = 0x3u << (i * 2);
+        updated = (updated & ~fmask) | ((value & 0xaaaaaaaa) & fmask);
+        if (value & (2u << (i * 2))) {
             m_parent->set_irq_trigger(irq + i, gic400::EDGE);
             log_debug("irq %zu configured to be edge sensitive", irq + i);
         } else {
@@ -402,6 +550,7 @@ void gic400::distif::write_icfgr_spi(u32 value, size_t idx) {
         }
     }
 
+    icfgr_spi[idx] = updated;
     m_parent->update();
 }
 
@@ -430,6 +579,21 @@ void gic400::distif::write_sgir(u32 value) {
         break;
     }
 
+    if (m_parent->secure) {
+        bool nsatt = in_secure_transaction() ? extract(value, 15, 1) != 0
+                                             : true;
+        group_mode req_group = nsatt ? GRP1 : GRP0;
+        size_t filtered = 0;
+        for (size_t target = 0; target < NCPU; target++) {
+            if ((targets & bit(target)) &&
+                m_parent->get_irq_group(sgi_num, bit(target)) == req_group)
+                filtered |= bit(target);
+        }
+        targets = filtered;
+        if (targets == 0)
+            return;
+    }
+
     m_parent->set_irq_pending(sgi_num, true, targets);
     for (size_t target = 0; target < NCPU; target++) {
         if (targets & bit(target))
@@ -440,11 +604,22 @@ void gic400::distif::write_sgir(u32 value) {
     m_parent->update();
 }
 
+u8 gic400::distif::read_spendsgir(size_t idx) {
+    size_t cpu = get_cpu(*this, "sgis");
+    if (is_ns_blocked(idx, bit(cpu)))
+        return 0;
+
+    return spendsgir.bank(cpu, idx);
+}
+
 void gic400::distif::write_spendsgir(u8 value, size_t idx) {
     size_t cpu = get_cpu(*this, "sgis");
 
     size_t mask = bit(cpu);
     size_t irq = idx;
+
+    if (is_ns_blocked(irq, mask))
+        return;
 
     set_sgi_pending(value, irq, cpu, true);
     m_parent->set_irq_pending(irq, true, mask);
@@ -452,11 +627,22 @@ void gic400::distif::write_spendsgir(u8 value, size_t idx) {
     m_parent->update();
 }
 
+u8 gic400::distif::read_cpendsgir(size_t idx) {
+    size_t cpu = get_cpu(*this, "sgic");
+    if (is_ns_blocked(idx, bit(cpu)))
+        return 0;
+
+    return cpendsgir.bank(cpu, idx);
+}
+
 void gic400::distif::write_cpendsgir(u8 value, size_t idx) {
     size_t cpu = get_cpu(*this, "sgic");
 
     size_t mask = bit(cpu);
     size_t irq = idx;
+
+    if (is_ns_blocked(irq, mask))
+        return;
 
     set_sgi_pending(value, irq, cpu, false);
     if (cpendsgir.bank(cpu, idx) == 0) // clear SGI if no sources remain
@@ -520,95 +706,125 @@ gic400::distif::distif(const sc_module_name& nm):
     isenabler_ppi.set_banked();
     isenabler_ppi.sync_always();
     isenabler_ppi.allow_read_write();
+    isenabler_ppi.no_writeback();
     isenabler_ppi.on_read(&distif::read_isenabler_ppi);
     isenabler_ppi.on_write(&distif::write_isenabler_ppi);
 
     isenabler_spi.sync_always();
     isenabler_spi.allow_read_write();
+    isenabler_spi.no_writeback();
     isenabler_spi.on_read(&distif::read_isenabler_spi);
     isenabler_spi.on_write(&distif::write_isenabler_spi);
 
     icenabler_ppi.set_banked();
     icenabler_ppi.sync_always();
     icenabler_ppi.allow_read_write();
+    icenabler_ppi.no_writeback();
     icenabler_ppi.on_read(&distif::read_icenabler_ppi);
     icenabler_ppi.on_write(&distif::write_icenabler_ppi);
 
     icenabler_spi.sync_always();
     icenabler_spi.allow_read_write();
+    icenabler_spi.no_writeback();
     icenabler_spi.on_read(&distif::read_icenabler_spi);
     icenabler_spi.on_write(&distif::write_icenabler_spi);
 
     ispendr_ppi.set_banked();
     ispendr_ppi.sync_always();
     ispendr_ppi.allow_read_write();
+    ispendr_ppi.no_writeback();
     ispendr_ppi.on_read(&distif::read_ispendr_ppi);
     ispendr_ppi.on_write(&distif::write_ispendr_ppi);
 
     ispendr_spi.sync_always();
     ispendr_spi.allow_read_write();
+    ispendr_spi.no_writeback();
     ispendr_spi.on_read(&distif::read_sspr);
     ispendr_spi.on_write(&distif::write_sspr);
 
     icpendr_ppi.set_banked();
     icpendr_ppi.sync_always();
     icpendr_ppi.allow_read_write();
+    icpendr_ppi.no_writeback();
     icpendr_ppi.on_read(&distif::read_icpendr_ppi);
     icpendr_ppi.on_write(&distif::write_icpendr_ppi);
 
     icpendr_spi.sync_always();
     icpendr_spi.allow_read_write();
+    icpendr_spi.no_writeback();
     icpendr_spi.on_read(&distif::read_icpendr_spi);
     icpendr_spi.on_write(&distif::write_icpendr_spi);
 
     isactiver_ppi.set_banked();
     isactiver_ppi.allow_read_only();
     isactiver_ppi.sync_on_read();
+    isactiver_ppi.no_writeback();
     isactiver_ppi.on_read(&distif::read_isactiver_ppi);
 
     isactiver_spi.allow_read_only();
     isactiver_spi.sync_on_read();
+    isactiver_spi.no_writeback();
     isactiver_spi.on_read(&distif::read_isactiver_spi);
 
     icactiver_ppi.set_banked();
     icactiver_ppi.sync_on_write();
     icactiver_ppi.allow_read_write();
+    icactiver_ppi.no_writeback();
     icactiver_ppi.on_write(&distif::write_icactiver_ppi);
 
     icactiver_spi.sync_on_write();
     icactiver_spi.allow_read_write();
+    icactiver_spi.no_writeback();
     icactiver_spi.on_write(&distif::write_icactiver_spi);
 
     ipriority_sgi.set_banked();
-    ipriority_sgi.sync_never();
+    ipriority_sgi.sync_always();
     ipriority_sgi.allow_read_write();
+    ipriority_sgi.no_writeback();
+    ipriority_sgi.on_read(&distif::read_ipriority_sgi);
+    ipriority_sgi.on_write(&distif::write_ipriority_sgi);
 
     ipriority_ppi.set_banked();
-    ipriority_ppi.sync_never();
+    ipriority_ppi.sync_always();
     ipriority_ppi.allow_read_write();
+    ipriority_ppi.no_writeback();
+    ipriority_ppi.on_read(&distif::read_ipriority_ppi);
+    ipriority_ppi.on_write(&distif::write_ipriority_ppi);
 
-    ipriority_sgi.sync_never();
-    ipriority_sgi.allow_read_write();
+    ipriority_spi.sync_always();
+    ipriority_spi.allow_read_write();
+    ipriority_spi.no_writeback();
+    ipriority_spi.on_read(&distif::read_ipriority_spi);
+    ipriority_spi.on_write(&distif::write_ipriority_spi);
 
     itargets_ppi.set_banked();
     itargets_ppi.sync_always();
     itargets_ppi.allow_read_write();
+    itargets_ppi.no_writeback();
     itargets_ppi.on_read(&distif::read_itargets_ppi);
 
     itargets_spi.sync_always();
     itargets_spi.allow_read_write();
+    itargets_spi.no_writeback();
+    itargets_spi.on_read(&distif::read_itargets_spi);
     itargets_spi.on_write(&distif::write_itargets_spi);
 
     icfgr_sgi.allow_read_write();
     icfgr_sgi.sync_on_read();
+    icfgr_sgi.no_writeback();
+    icfgr_sgi.on_read(&distif::read_icfgr_sgi);
     icfgr_sgi.ignore_write();
 
     icfgr_ppi.sync_on_write();
     icfgr_ppi.allow_read_write();
+    icfgr_ppi.no_writeback();
+    icfgr_ppi.on_read(&distif::read_icfgr_ppi);
     icfgr_ppi.on_write(&distif::write_icfgr);
 
     icfgr_spi.sync_on_write();
     icfgr_spi.allow_read_write();
+    icfgr_spi.no_writeback();
+    icfgr_spi.on_read(&distif::read_icfgr_spi);
     icfgr_spi.on_write(&distif::write_icfgr_spi);
 
     sgir.set_banked();
@@ -619,11 +835,15 @@ gic400::distif::distif(const sc_module_name& nm):
     spendsgir.set_banked();
     spendsgir.sync_always();
     spendsgir.allow_read_write();
+    spendsgir.no_writeback();
+    spendsgir.on_read(&distif::read_spendsgir);
     spendsgir.on_write(&distif::write_spendsgir);
 
     cpendsgir.set_banked();
     cpendsgir.sync_always();
     cpendsgir.allow_read_write();
+    cpendsgir.no_writeback();
+    cpendsgir.on_read(&distif::read_cpendsgir);
     cpendsgir.on_write(&distif::write_cpendsgir);
 
     pidr_hi.allow_read_only();
