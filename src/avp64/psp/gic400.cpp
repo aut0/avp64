@@ -1001,8 +1001,8 @@ u32 gic400::cpuif::read_iar(bool debug) {
         }
         break;
     case GRP0:
-        if (!(ctlr & GICC_CTLR_ENABLE_GROUP0) ||
-            !(m_parent->distif.ctlr & GICC_CTLR_ENABLE_GROUP0) ||
+        if (ALIAS || !(ctlr & GICC_CTLR_ENABLE_GROUP0) ||
+            !(m_parent->distif.ctlr & GICD_CTLR_ENABLE_GROUP0) ||
             (m_parent->secure && !in_secure_transaction())) {
             return SPURIOUS_IRQ;
         }
@@ -1061,6 +1061,17 @@ void gic400::cpuif::write_eoir(u32 val) {
         return;
     }
 
+    cpu_mask_t cpu_mask = m_parent->get_cpu_mask(cpu, irq);
+    group_mode group = m_parent->get_irq_group(irq, cpu_mask);
+
+    if (m_parent->secure && !in_secure_transaction() && group == GRP0)
+        return;
+    if (ALIAS && group == GRP0)
+        return;
+    if (!ALIAS && group == GRP1 && !(ctlr & GICC_CTLR_ACKCTL) &&
+        m_parent->secure && in_secure_transaction())
+        return;
+
     // perform priority drop
     update_rpr_and_apr(cpu, irq, true);
 
@@ -1072,7 +1083,6 @@ void gic400::cpuif::write_eoir(u32 val) {
     if (ctlr.bank(cpu) & eoi_mode_mask)
         return;
 
-    cpu_mask_t cpu_mask = m_parent->get_cpu_mask(cpu, irq);
     m_parent->set_irq_active(irq, false, cpu_mask);
     m_parent->set_irq_signaled(irq, false, cpu_mask);
     m_parent->update();
@@ -1088,6 +1098,49 @@ u32 gic400::cpuif::read_rpr() {
     }
 
     return rpr;
+}
+
+template <bool ALIAS>
+u32 gic400::cpuif::read_hppir() {
+    const char* reg_nm = ALIAS ? "ahppir" : "hppir";
+    size_t cpu = get_cpu(*this, reg_nm);
+    size_t irq = m_parent->get_highest_pend_irq(cpu, false).first;
+    if (irq >= RESERVED_IRQ)
+        return SPURIOUS_IRQ;
+
+    cpu_mask_t cpu_mask = m_parent->get_cpu_mask(cpu, irq);
+    group_mode group = m_parent->get_irq_group(irq, cpu_mask);
+
+    switch (group) {
+    case GRP1:
+        if (!(ctlr & GICC_CTLR_ENABLE_GROUP1) ||
+            !(m_parent->distif.ctlr & GICD_CTLR_ENABLE_GROUP1)) {
+            return SPURIOUS_IRQ;
+        }
+        break;
+    case GRP0:
+        if (ALIAS || !(ctlr & GICC_CTLR_ENABLE_GROUP0) ||
+            !(m_parent->distif.ctlr & GICD_CTLR_ENABLE_GROUP0) ||
+            (m_parent->secure && !in_secure_transaction())) {
+            return SPURIOUS_IRQ;
+        }
+        break;
+    default:
+        return SPURIOUS_IRQ;
+    }
+
+    if (!ALIAS && group == GRP1 && !(ctlr & GICC_CTLR_ACKCTL) &&
+        m_parent->secure && in_secure_transaction()) {
+        return ACKCTL_DISABLED_IRQ;
+    }
+
+    if (is_software_interrupt(irq)) {
+        u32 pending = m_parent->distif.spendsgir.bank(cpu, irq);
+        size_t src_cpu = pending ? ctz(pending) : 0;
+        return extract(src_cpu, 0, 3) << 10 | irq;
+    }
+
+    return irq;
 }
 
 void gic400::cpuif::write_abpr(u32 val) {
@@ -1110,6 +1163,10 @@ void gic400::cpuif::write_dir(u32 val) {
     }
 
     cpu_mask_t cpu_mask = m_parent->get_cpu_mask(cpu, irq);
+    if (m_parent->secure && !in_secure_transaction() &&
+        m_parent->get_irq_group(irq, cpu_mask) == GRP0)
+        return;
+
     m_parent->set_irq_active(irq, false, cpu_mask);
     m_parent->set_irq_signaled(irq, false, cpu_mask);
     m_parent->update();
@@ -1203,8 +1260,10 @@ gic400::cpuif::cpuif(const sc_module_name& nm):
     rpr.on_read(&cpuif::read_rpr);
 
     hppir.set_banked();
-    hppir.sync_never();
+    hppir.sync_on_read();
     hppir.allow_read_only();
+    hppir.no_writeback();
+    hppir.on_read(&cpuif::read_hppir<false>);
 
     abpr.set_banked();
     abpr.sync_always();
@@ -1228,9 +1287,11 @@ gic400::cpuif::cpuif(const sc_module_name& nm):
     aeoir.on_write(&cpuif::write_eoir<true>);
 
     ahppir.set_banked();
-    ahppir.sync_never();
+    ahppir.sync_on_read();
     ahppir.set_secure(m_parent->secure);
     ahppir.allow_read_only();
+    ahppir.no_writeback();
+    ahppir.on_read(&cpuif::read_hppir<true>);
 
     apr.set_banked();
     apr.sync_never();

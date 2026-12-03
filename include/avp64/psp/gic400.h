@@ -276,6 +276,8 @@ public:
         template <bool ALIAS>
         void write_eoir(u32 val);
         u32 read_rpr();
+        template <bool ALIAS>
+        u32 read_hppir();
         void write_abpr(u32 val);
         u32 read_aiar();
         void write_dir(u32 val);
