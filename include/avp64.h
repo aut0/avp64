@@ -11,6 +11,7 @@
 #define AVP64_H
 
 #include "avp64/psp/core.h"
+#include "avp64/psp/gic400.h"
 #include "avp64/psp/cpu.h"
 #include "avp64/psp/systemc.h"
 #include "avp64/version.h"

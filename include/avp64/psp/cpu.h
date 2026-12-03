@@ -12,6 +12,7 @@
 
 #include "avp64/common.h"
 #include "avp64/psp/core.h"
+#include "avp64/psp/gic400.h"
 
 namespace avp64 {
 namespace psp {
@@ -40,7 +41,7 @@ public:
     property<int> gdb_port;
 
     vcml::tlm_base_initiator_socket bus;
-    vcml::gpio_base_target_array<vcml::arm::gic400::NSPI> spi;
+    vcml::gpio_base_target_array<gic400::NSPI> spi;
 
     explicit cpu(const sc_core::sc_module_name& nm);
     cpu() = delete;
@@ -60,7 +61,7 @@ protected:
 private:
     vector<shared_ptr<core>> m_cores;
 
-    vcml::arm::gic400 m_gic;
+    gic400 m_gic;
     vcml::generic::bus m_corebus;
 
     unique_ptr<vcml::debugging::gdbserver> m_gdb;
