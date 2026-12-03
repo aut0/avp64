@@ -688,6 +688,8 @@ gic400::distif::distif(const sc_module_name& nm):
 
     ctlr.sync_on_write();
     ctlr.allow_read_write();
+    ctlr.no_writeback();
+    ctlr.on_read(&distif::read_ctlr);
     ctlr.on_write(&distif::write_ctlr);
 
     typer.sync_never();
@@ -954,10 +956,9 @@ void gic400::cpuif::write_pmr(u32 val) {
 }
 
 u32 gic400::cpuif::read_bpr() {
-    if (m_parent->secure && !in_secure_transaction() &&
-        (ctlr & GICC_CTLR_CBPR)) {
+    if (m_parent->secure && !in_secure_transaction()) {
         if (ctlr & GICC_CTLR_CBPR)
-            return std::min(bpr.get(), 7u);
+            return std::min<u32>(bpr.current_bank() + 1, 7u);
         return abpr;
     }
 
@@ -965,8 +966,7 @@ u32 gic400::cpuif::read_bpr() {
 }
 
 void gic400::cpuif::write_bpr(u32 val) {
-    if (m_parent->secure && !in_secure_transaction() &&
-        (ctlr & GICC_CTLR_CBPR)) {
+    if (m_parent->secure && !in_secure_transaction()) {
         if (ctlr & GICC_CTLR_CBPR)
             return;
 
@@ -1080,9 +1080,11 @@ void gic400::cpuif::write_eoir(u32 val) {
 
 u32 gic400::cpuif::read_rpr() {
     if (m_parent->secure && !in_secure_transaction()) {
+        if (rpr == IDLE_PRIO)
+            return IDLE_PRIO;
         if (rpr < 0x80ul)
             return 0;
-        return (rpr & P_MASK) << 1;
+        return (rpr << 1) & P_MASK;
     }
 
     return rpr;
@@ -1166,18 +1168,21 @@ gic400::cpuif::cpuif(const sc_module_name& nm):
     ctlr.set_banked();
     ctlr.sync_always();
     ctlr.allow_read_write();
+    ctlr.no_writeback();
     ctlr.on_read(&cpuif::read_ctlr);
     ctlr.on_write(&cpuif::write_ctlr);
 
     pmr.set_banked();
     pmr.sync_always();
     pmr.allow_read_write();
+    pmr.no_writeback();
     pmr.on_read(&cpuif::read_pmr);
     pmr.on_write(&cpuif::write_pmr);
 
     bpr.set_banked();
     bpr.sync_always();
     bpr.allow_read_write();
+    bpr.no_writeback();
     bpr.on_read(&cpuif::read_bpr);
     bpr.on_write(&cpuif::write_bpr);
 
@@ -1194,6 +1199,7 @@ gic400::cpuif::cpuif(const sc_module_name& nm):
     rpr.set_banked();
     rpr.sync_never();
     rpr.allow_read_only();
+    rpr.no_writeback();
     rpr.on_read(&cpuif::read_rpr);
 
     hppir.set_banked();
