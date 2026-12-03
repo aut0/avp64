@@ -1572,9 +1572,14 @@ void gic400::vcpuif::write_eoir(u32 val) {
     m_vifctrl->set_lr_active(lr, cpu, false);
     if (m_vifctrl->is_lr_hw(lr, cpu)) {
         u16 physid = m_vifctrl->get_lr_physid(lr, cpu);
-        if (!(physid < NSGI || physid > NIRQ)) {
-            m_parent->set_irq_active(physid, false, bit(cpu));
-            phys_update = true;
+        if (physid >= NSGI && physid < RESERVED_IRQ) {
+            cpu_mask_t phys_mask = m_parent->get_cpu_mask(cpu, physid);
+            if (!m_parent->secure ||
+                m_parent->get_irq_group(physid, phys_mask) == GRP1) {
+                m_parent->set_irq_active(physid, false, phys_mask);
+                m_parent->set_irq_signaled(physid, false, phys_mask);
+                phys_update = true;
+            }
         } else {
             log_error("unexpected physical id %d for cpu %zu in LR %d", physid,
                       cpu, lr);
