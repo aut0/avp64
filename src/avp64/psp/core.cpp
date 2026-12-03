@@ -218,19 +218,8 @@ void core::add_syscall_subscriber(const weak_ptr<core>& cpu) {
 }
 
 void core::update_page(u64 page_addr) {
-    for (auto it = m_syscall_subscriber.begin();
-         it != m_syscall_subscriber.end();) {
-        auto cpu_ptr = it->lock();
-
-        if (!cpu_ptr) {
-            it = m_syscall_subscriber.erase(it);
-            continue;
-        }
-
-        cpu_ptr->m_core->tb_flush_page(page_addr, page_addr + page_size() - 1);
-        cpu_ptr->m_core->invalidate_page_ptr(page_addr);
-        ++it;
-    }
+    m_core->tb_flush_page(page_addr, page_addr + page_size() - 1);
+    m_core->invalidate_page_ptr(page_addr);
 }
 
 void core::timer_irq_trigger(int timer_id) {
